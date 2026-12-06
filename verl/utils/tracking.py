@@ -56,6 +56,8 @@ class Tracking:
     ]
 
     def __init__(self, project_name, experiment_name, default_backend: str | list[str] = "console", config=None):
+        self.logger = {}
+        self._default_exit_code = 1
         if isinstance(default_backend, str):
             default_backend = [default_backend]
         for backend in default_backend:
@@ -65,8 +67,6 @@ class Tracking:
                 warnings.warn("`tracking` logger is deprecated. use `wandb` instead.", DeprecationWarning, stacklevel=2)
             else:
                 assert backend in self.supported_backend, f"{backend} is not supported"
-
-        self.logger = {}
 
         if "tracking" in default_backend or "wandb" in default_backend:
             import os
@@ -179,27 +179,41 @@ class Tracking:
 
         if "file" in default_backend:
             self.logger["file"] = FileLogger(project_name, experiment_name)
+        self._default_exit_code = 0
 
     def log(self, data, step, backend=None):
         for default_backend, logger_instance in self.logger.items():
             if backend is None or default_backend in backend:
                 logger_instance.log(data=data, step=step)
 
+    def finish(self, exit_code):
+        backends, self.logger = getattr(self, "logger", {}), {}
+        failures = []
+        for name, backend in backends.items():
+            try:
+                if name in ("wandb", "vemlp_wandb"):
+                    backend.finish(exit_code=exit_code)
+                elif name in ("swanlab", "tensorboard", "clearml", "trackio", "file"):
+                    backend.finish()
+            except Exception as exc:
+                logger.exception("Failed to finish tracking backend %s", name)
+                failures.append(exc)
+        if failures:
+            raise failures[0]
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        try:
+            self.finish(exit_code=int(exc_type is not None))
+        except Exception:
+            if exc_type is None:
+                raise
+            # finish() logged the backend error. Keep the training traceback.
+
     def __del__(self):
-        if "wandb" in self.logger:
-            self.logger["wandb"].finish(exit_code=0)
-        if "swanlab" in self.logger:
-            self.logger["swanlab"].finish()
-        if "vemlp_wandb" in self.logger:
-            self.logger["vemlp_wandb"].finish(exit_code=0)
-        if "tensorboard" in self.logger:
-            self.logger["tensorboard"].finish()
-        if "clearml" in self.logger:
-            self.logger["clearml"].finish()
-        if "trackio" in self.logger:
-            self.logger["trackio"].finish()
-        if "file" in self.logger:
-            self.logger["file"].finish()
+        self.finish(getattr(self, "_default_exit_code", 1))
 
 
 class ClearMLLogger:
